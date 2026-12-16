@@ -94,6 +94,11 @@ main {
   flex-direction: column;
   gap: 14px;
 }
+#app {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
 
 /* ── Top row ── */
 .top-row {
@@ -556,6 +561,61 @@ main {
 .stat-pill-label { font-size: 8px; font-weight: 500; letter-spacing: 0.1em; color: var(--muted); text-transform: uppercase; margin-bottom: 3px; }
 .stat-pill-value { font-family: 'DM Mono', monospace; font-size: 14px; font-weight: 500; line-height: 1; }
 
+/* ── Effective HP chart ── */
+.ehp-wrap { padding-bottom: 20px; }
+
+.ehp-note { font-size: 10px; color: var(--muted); letter-spacing: 0.06em; }
+.ehp-scroll { overflow-x: auto; padding: 22px 20px 16px; contain: inline-size; }
+.ehp-inner { min-width: 760px; padding-left: 44px; }
+.ehp-plot { position: relative; height: 320px; }
+
+.ehp-line { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border); }
+.ehp-line.zero { border-top-color: var(--border2); }
+.ehp-line span {
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 0;
+  transform: translateY(-50%);
+  font-family: 'DM Mono', monospace;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.ehp-bars { position: absolute; inset: 0; display: grid; gap: 8px; }
+.ehp-col { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; height: 100%; }
+.ehp-bar {
+  position: relative;
+  width: 60%;
+  max-width: 46px;
+  border-radius: 3px 3px 0 0;
+  opacity: 0.9;
+  transition: opacity 0.15s, filter 0.15s;
+}
+.ehp-col:hover .ehp-bar { opacity: 1; filter: brightness(1.15); }
+.ehp-val {
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: 6px;
+  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.ehp-axis { display: grid; gap: 8px; margin-top: 8px; }
+.ehp-tier { text-align: center; font-family: 'DM Mono', monospace; font-size: 10px; color: var(--muted); }
+.ehp-group {
+  text-align: center;
+  padding-top: 6px;
+  border-top: 2px solid currentColor;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
 /* ── Footer ── */
 footer {
   border-top: 1px solid var(--border);
@@ -595,7 +655,10 @@ footer {
   </div>
 </header>
 
-<main id="app"></main>
+<main>
+  <div id="app"></div>
+  <section class="ehp-wrap" id="ehp"></section>
+</main>
 
 <footer>
   <div class="footnote">
@@ -921,6 +984,83 @@ function renderResults() {
   }
 }
 
+// ── Effective HP chart ──
+// Built from ARMOUR_DATA, QUALITY and calcEffectiveHealth, so editing any
+// mitigation value above and reloading the page updates every bar and the axis.
+
+function renderEhpChart() {
+  const CLASSES = [
+    { type: 'Crude',  label: 'Crude',      color: 'var(--crude-color)' },
+    { type: 'Light',  label: 'Light',      color: 'var(--light-color)' },
+    { type: 'Medium', label: 'Reinforced', color: 'var(--medium-color)' },
+    { type: 'Heavy',  label: 'Heavy',      color: 'var(--heavy-color)' },
+  ];
+  const SET_SLOTS = ['Helmet', 'Chest Armour', 'Leg Armour'];
+
+  // Effective HP of a full set (helmet + chest + legs) at one quality tier
+  function setEhp(type, quality) {
+    const pieces = SET_SLOTS.map(sl => ARMOUR_DATA.find(a => a.type === type && a.slot === sl));
+    return calcEffectiveHealth(pieces.map(p => p ? getEffectiveStat(p.name, 'dmg', quality) : 0));
+  }
+
+  // Bars: baseline, then every class and tier (Crude is T0 only)
+  const bars = [{ group: 'Baseline', tier: '', value: 100, color: 'var(--muted)' }];
+  CLASSES.forEach(c => {
+    const keys = c.type === 'Crude' ? ['base'] : QUALITY.map(q => q.key);
+    keys.forEach(k => bars.push({
+      group: c.label, tier: TIER_LABELS[k], value: setEhp(c.type, k), color: c.color,
+    }));
+  });
+
+  // Group spans for the labels under the tiers
+  const groups = [];
+  bars.forEach(b => {
+    const last = groups[groups.length - 1];
+    if (last && last.name === b.group) last.span++;
+    else groups.push({ name: b.group, span: 1, color: b.color });
+  });
+
+  // Axis scales itself to the tallest bar
+  const max  = Math.max(...bars.map(b => b.value));
+  const step = [25, 50, 100, 250, 500, 1000, 2500, 5000].find(s => max / s <= 5) || 10000;
+  const top  = Math.ceil(max / step) * step;
+  const ticks = [];
+  for (let t = 0; t <= top; t += step) ticks.push(t);
+
+  const cols = `grid-template-columns:repeat(${bars.length},minmax(0,1fr))`;
+
+  const gridHtml = ticks.map(t => `
+    <div class="ehp-line ${t === 0 ? 'zero' : ''}" style="bottom:${t / top * 100}%">
+      <span>${t.toLocaleString('en-US')}</span>
+    </div>`).join('');
+
+  const barsHtml = bars.map(b => `
+    <div class="ehp-col" title="${b.group}${b.tier ? ' ' + b.tier : ''}: ${b.value.toFixed(1)} effective HP">
+      <div class="ehp-bar" style="height:${b.value / top * 100}%;background:${b.color}">
+        <span class="ehp-val">${Math.round(b.value)}</span>
+      </div>
+    </div>`).join('');
+
+  const tierHtml  = bars.map(b => `<div class="ehp-tier">${b.tier}</div>`).join('');
+  const groupHtml = groups.map(g =>
+    `<div class="ehp-group" style="grid-column:span ${g.span};color:${g.color}">${g.name}</div>`).join('');
+
+  document.getElementById('ehp').innerHTML = `
+    <div class="results-panel">
+      <div class="results-header">
+        <div class="results-title">Effective HP by Armour Set</div>
+        <span class="ehp-note">Helmet + chest + legs · no clothing · 100 HP baseline</span>
+      </div>
+      <div class="ehp-scroll">
+        <div class="ehp-inner">
+          <div class="ehp-plot">${gridHtml}<div class="ehp-bars" style="${cols}">${barsHtml}</div></div>
+          <div class="ehp-axis" style="${cols}">${tierHtml}</div>
+          <div class="ehp-axis" style="${cols}">${groupHtml}</div>
+        </div>
+      </div>
+    </div>`;
+}
+
 // ── Render ──
 
 function render() {
@@ -1041,6 +1181,7 @@ function render() {
 }
 
 render();
+renderEhpChart();
 
 </script>
 </body>
